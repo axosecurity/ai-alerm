@@ -275,27 +275,44 @@ function buildSlackPayload(ctx, notifTitle = 'AI-Alarm') {
   };
 }
 
-// Low-level HTTP POST to webhook
-function dispatchWebhook(webhookUrl, payloadObj) {
-  if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) return;
+// Low-level HTTP POST to webhook with completion callback
+function dispatchWebhook(webhookUrl, payloadObj, callback) {
+  if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) {
+    if (callback) callback();
+    return;
+  }
   try {
     const payload = JSON.stringify(payloadObj);
     const parsed = new URL(webhookUrl);
     const reqLib = parsed.protocol === 'https:' ? https : http;
     const req = reqLib.request({
       hostname: parsed.hostname,
-      port: parsed.port,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
       path: parsed.pathname + parsed.search,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload)
-      }
+      },
+      timeout: 6000
+    }, (res) => {
+      res.on('data', () => {});
+      res.on('end', () => {
+        if (callback) callback(null, res.statusCode);
+      });
     });
-    req.on('error', () => {});
+    req.on('error', (err) => {
+      if (callback) callback(err);
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      if (callback) callback(new Error('timeout'));
+    });
     req.write(payload);
     req.end();
-  } catch(e){}
+  } catch(e) {
+    if (callback) callback(e);
+  }
 }
 
 // Build Dedicated Agent SMS Block Kit Payload
@@ -356,7 +373,7 @@ function buildAgentSmsPayload(ctx, status = 'done', userMsg = '', notifTitle = '
 }
 
 // Send Agent SMS
-function sendAgentSms(agent, status, message) {
+function sendAgentSms(agent, status, message, callback) {
   const cfg = loadConfig();
   const ctx = harvestSessionContext(agent, message);
   const notifTitle = cfg.notification_title || 'AI-Alarm';
@@ -385,12 +402,14 @@ function sendAgentSms(agent, status, message) {
   // Slack Webhook Dispatch
   if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
     const payload = buildAgentSmsPayload(ctx, status, message, notifTitle);
-    dispatchWebhook(cfg.webhook_url, payload);
+    dispatchWebhook(cfg.webhook_url, payload, callback);
+  } else {
+    if (callback) callback();
   }
 }
 
 // Desktop Notification Dispatcher
-function sendDesktopNotification(agent, customMsg) {
+function sendDesktopNotification(agent, customMsg, callback) {
   const cfg = loadConfig();
 
   const ctx = harvestSessionContext(agent, customMsg);
@@ -433,7 +452,9 @@ function sendDesktopNotification(agent, customMsg) {
   // Webhook notification (Rich Block Kit with session context)
   if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
     const payloadObj = buildSlackPayload(ctx, notifTitle);
-    dispatchWebhook(cfg.webhook_url, payloadObj);
+    dispatchWebhook(cfg.webhook_url, payloadObj, callback);
+  } else {
+    if (callback) callback();
   }
 }
 
@@ -1019,7 +1040,10 @@ if (['notify-webhook', '--notify-webhook'].includes(cmd)) {
   if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
     const ctx = harvestSessionContext(agent, customMsg);
     const payload = buildSlackPayload(ctx, cfg.notification_title);
-    dispatchWebhook(cfg.webhook_url, payload);
+    dispatchWebhook(cfg.webhook_url, payload, () => {
+      process.exit(0);
+    });
+    return;
   }
   process.exit(0);
 }
@@ -1052,9 +1076,11 @@ if (['sms', '--sms'].includes(cmd)) {
   }
 
   console.log(`📢 Dispatching Agent SMS [${status}] to Slack...`);
-  sendAgentSms(agent, status, message);
-  console.log('✓ Agent SMS dispatched.');
-  process.exit(0);
+  sendAgentSms(agent, status, message, () => {
+    console.log('✓ Agent SMS dispatched.');
+    process.exit(0);
+  });
+  return;
 }
 
 // 5. Desktop Notifications Management
@@ -1365,18 +1391,23 @@ if (!audioFile) {
   process.exit(1);
 }
 
-// Trigger desktop notification
-sendDesktopNotification(agent);
-
-// Antigravity Stop hook contract expects JSON on stdout
+// Antigravity Stop hook contract expects JSON on stdout immediately
 if (agent === 'antigravity' || process.env.ANTIGRAVITY_APP_ROOT || process.env.AGY_CLI) {
   console.log('{}');
 }
 
-// Non-blocking background playback
+// Non-blocking background audio playback
 if (agent || !process.stdin.isTTY) {
   playAudio(audioFile, null, true);
-  process.exit(0);
-} else {
+}
+
+// Trigger desktop notification & Slack webhook (exits after webhook is delivered)
+sendDesktopNotification(agent, '', () => {
+  if (agent || !process.stdin.isTTY) {
+    process.exit(0);
+  }
+});
+
+if (!agent && process.stdin.isTTY) {
   playAudio(audioFile, () => process.exit(0), false);
 }
