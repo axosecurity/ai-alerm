@@ -76,7 +76,7 @@ send_desktop_notification() {
   fi
 
   if [ -n "$WEBHOOK_URL" ]; then
-    local JS_RUNNER=""
+    JS_RUNNER=""
     if [ -f "$DIR/bin/alarm.js" ]; then
       JS_RUNNER="$DIR/bin/alarm.js"
     elif [ -f "$DIR/alarm.js" ]; then
@@ -126,6 +126,8 @@ COMMANDS & OPTIONS:
     alarm volume [0-100]      View or adjust alert playback volume (0-100%)
     alarm mute                Silence audio alerts (desktop notifications still fire)
     alarm unmute              Restore audio alerts
+    alarm sms                 Dispatch intentional Agent SMS to Slack
+                              Options: --status <done|review|blocked>, --msg "<message>", --agent <name>
     alarm notify              Notification manager dashboard & settings
     alarm notify [on|off]     Toggle native desktop notification banners
     alarm notify sound [on|off] Toggle system sound inside notification toast
@@ -247,6 +249,65 @@ if [ "${1:-}" = "unmute" ] || [ "${1:-}" = "--unmute" ]; then
   set_config_val "muted" "false"
   CUR_VOL="$(get_config_val "volume" "80")"
   echo "🔊 AI-Alarm unmuted (volume: ${CUR_VOL}%)."
+  exit 0
+fi
+
+# Agent SMS Dispatcher
+if [ "${1:-}" = "sms" ] || [ "${1:-}" = "--sms" ]; then
+  shift
+  STATUS="done"
+  MSG=""
+  AGENT_NAME=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --status|-s)
+        STATUS="$2"
+        shift 2
+        ;;
+      --msg|-m|--message)
+        MSG="$2"
+        shift 2
+        ;;
+      --agent|-a)
+        AGENT_NAME="$2"
+        shift 2
+        ;;
+      *)
+        if [ -z "$MSG" ]; then
+          MSG="$1"
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  if [ -z "$AGENT_NAME" ]; then
+    if [ -n "${ANTIGRAVITY_AGENT:-}" ] || [ -n "${ANTIGRAVITY_APP_ROOT:-}" ]; then
+      AGENT_NAME="antigravity"
+    elif [ -n "${CLAUDE_SESSION_ID:-}" ]; then
+      AGENT_NAME="claude"
+    elif [ -n "${CODEX_SESSION_ID:-}" ]; then
+      AGENT_NAME="codex"
+    else
+      AGENT_NAME="antigravity"
+    fi
+  fi
+
+  JS_RUNNER=""
+  if [ -f "$DIR/bin/alarm.js" ]; then
+    JS_RUNNER="$DIR/bin/alarm.js"
+  elif [ -f "$DIR/alarm.js" ]; then
+    JS_RUNNER="$DIR/alarm.js"
+  elif [ -f "$INSTALL_DIR/alarm.js" ]; then
+    JS_RUNNER="$INSTALL_DIR/alarm.js"
+  fi
+
+  if [ -n "$JS_RUNNER" ]; then
+    node "$JS_RUNNER" sms --status "$STATUS" --msg "$MSG" --agent "$AGENT_NAME"
+  else
+    echo "AI-Alarm JS runner not found."
+  fi
   exit 0
 fi
 

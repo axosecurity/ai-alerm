@@ -79,6 +79,8 @@ COMMANDS & OPTIONS:
     alarm restore             Download all community sounds for offline use (download-all)
     alarm volume [0-100]      View or adjust alert playback volume (0-100%)
     alarm mute                Silence audio alerts (desktop notifications still fire)
+    alarm sms                 Dispatch intentional Agent SMS to Slack
+                              Options: --status <done|review|blocked>, --msg "<message>", --agent <name>
     alarm notify              Notification manager dashboard & settings
     alarm notify [on|off]     Toggle native desktop notification banners
     alarm notify sound [on|off] Toggle system sound inside notification toast
@@ -294,6 +296,97 @@ function dispatchWebhook(webhookUrl, payloadObj) {
     req.write(payload);
     req.end();
   } catch(e){}
+}
+
+// Build Dedicated Agent SMS Block Kit Payload
+function buildAgentSmsPayload(ctx, status = 'done', userMsg = '', notifTitle = 'AI-Alarm') {
+  const isReview = status === 'review' || status === 'review_needed' || status === 'eval';
+  const isBlocked = status === 'blocked' || status === 'help' || status === 'stuck';
+
+  const badge = isReview ? '🚨 [ACTION REQUIRED]' : (isBlocked ? '🛑 [AGENT BLOCKED]' : '🏁 [MISSION ACCOMPLISHED]');
+  const statusLabel = isReview ? '⚠️ Review / Evaluation Needed' : (isBlocked ? '🛑 Blocked / Help Needed' : '✅ Task Completed');
+  const headerText = isReview ? `🚨 Action Required: ${ctx.agentTitle}` : (isBlocked ? `🛑 Agent Blocked: ${ctx.agentTitle}` : `🏁 Mission Accomplished: ${ctx.agentTitle}`);
+
+  const cleanMsg = (userMsg || 'Task milestone reached. Ready for your review.').trim();
+  const fallback = `${badge} *${ctx.agentTitle}* in \`${ctx.projectName}\` (\`${ctx.branch}\`)\n` +
+    `💬 *Agent SMS:* "${cleanMsg}"\n` +
+    `📂 \`${ctx.cwd}\` • 🕒 ${ctx.timestamp}`;
+
+  return {
+    text: fallback,
+    blocks: [
+      {
+        type: 'header',
+        text: {
+          type: 'plain_text',
+          text: headerText.slice(0, 150),
+          emoji: true
+        }
+      },
+      {
+        type: 'section',
+        fields: [
+          {
+            type: 'mrkdwn',
+            text: `*Status:*\n${statusLabel}`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Timestamp:*\n🕒 ${ctx.timestamp}`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Project & Branch:*\n📦 \`${ctx.projectName}\` (\`${ctx.branch}\`)`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Working Directory:*\n📂 \`${ctx.cwd}\``
+          }
+        ]
+      },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*💬 Agent SMS for Solaman:*\n> _"${cleanMsg.replace(/"/g, "'")}"_`
+        }
+      }
+    ]
+  };
+}
+
+// Send Agent SMS
+function sendAgentSms(agent, status, message) {
+  const cfg = loadConfig();
+  const ctx = harvestSessionContext(agent, message);
+  const notifTitle = cfg.notification_title || 'AI-Alarm';
+
+  // Desktop Toast
+  if (cfg.desktop_notifications !== false) {
+    const isReview = status === 'review' || status === 'review_needed' || status === 'eval';
+    const isBlocked = status === 'blocked' || status === 'help' || status === 'stuck';
+    const tag = isReview ? '🚨 Review Needed' : (isBlocked ? '🛑 Blocked' : '🏁 Completed');
+    const displayMsg = `[${ctx.projectName}] ${message}`;
+
+    if (process.platform === 'darwin') {
+      const soundName = cfg.notification_sound ? 'Submarine' : '';
+      spawn('osascript', ['-e', `display notification "${message.replace(/"/g, '\\"')}" with title "${notifTitle}: ${tag}" subtitle "${ctx.projectName} (${ctx.branch})" sound name "${soundName}"`], {
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    } else {
+      spawn('notify-send', [`${notifTitle}: ${tag}`, displayMsg, '--icon=dialog-information'], {
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    }
+  }
+
+  // Slack Webhook Dispatch
+  if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
+    const payload = buildAgentSmsPayload(ctx, status, message, notifTitle);
+    dispatchWebhook(cfg.webhook_url, payload);
+  }
 }
 
 // Desktop Notification Dispatcher
@@ -928,6 +1021,39 @@ if (['notify-webhook', '--notify-webhook'].includes(cmd)) {
     const payload = buildSlackPayload(ctx, cfg.notification_title);
     dispatchWebhook(cfg.webhook_url, payload);
   }
+  process.exit(0);
+}
+
+// 4c. Agent SMS Dispatcher
+if (['sms', '--sms'].includes(cmd)) {
+  const sArgs = args.slice(1);
+  let status = 'done';
+  let message = '';
+  let agent = '';
+
+  for (let i = 0; i < sArgs.length; i++) {
+    const a = sArgs[i];
+    if (a === '--status' || a === '-s') {
+      status = sArgs[++i] || status;
+    } else if (a === '--msg' || a === '-m' || a === '--message') {
+      message = sArgs[++i] || message;
+    } else if (a === '--agent' || a === '-a') {
+      agent = sArgs[++i] || agent;
+    } else if (!message && !a.startsWith('-')) {
+      message = a;
+    }
+  }
+
+  if (!agent) {
+    if (process.env.ANTIGRAVITY_AGENT || process.env.ANTIGRAVITY_APP_ROOT) agent = 'antigravity';
+    else if (process.env.CLAUDE_SESSION_ID) agent = 'claude';
+    else if (process.env.CODEX_SESSION_ID) agent = 'codex';
+    else agent = 'antigravity';
+  }
+
+  console.log(`📢 Dispatching Agent SMS [${status}] to Slack...`);
+  sendAgentSms(agent, status, message);
+  console.log('✓ Agent SMS dispatched.');
   process.exit(0);
 }
 
