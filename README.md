@@ -195,6 +195,70 @@ alarm notify test      # Dispatch test notification toast & webhook immediately
 
 ---
 
+## 💬 Zero-Token Rich Session Context & Slack Block Kit Cards
+
+When an AI coding agent triggers a completion hook (e.g., `alarm antigravity` or `alarm claude`), `ai-alerm` automatically extracts **zero-token local metadata** from the environment and transcript in under **10 milliseconds** without burning any LLM tokens or API credits:
+
+* 🕒 **Timestamp & Local Time:** Human-readable trigger timestamp with exact date and time.
+* 📁 **Project & Directory:** Repository folder name and absolute working directory path.
+* 🌿 **Active Git Branch:** Detects the current working branch (e.g. `dev`, `feature/cart-checkout`).
+* 🤖 **Agent, Session Role & Model:** Distinguishes **Main Agent** vs. **Subagent**, reporting the specific model (e.g. `gemini-2.5-pro`, `claude-3-7-sonnet`).
+* 🎯 **Task Prompt & Goal:** Grabs the user's initiating prompt or task snippet directly from the session log so you immediately know which request just finished.
+
+### Slack Block Kit Notification Preview:
+```text
+🔔 AI Task Completed
+──────────────────────────────────────────────────────────
+Time:               2026-11-29 07:35:12
+Agent:              Antigravity CLI (Main Agent)
+Model:              gemini-2.5-pro
+Project:            conversora
+Branch:             dev
+Directory:          /Users/solaman/project/conversora
+──────────────────────────────────────────────────────────
+Task Prompt:
+"Add custom domain controls in store details and link to storefront auth"
+```
+
+---
+
+## 🤖 Agent SMS — Intentional Direct Notifications (`alarm sms`)
+
+In multi-agent and swarm workflows, short-lived subagents run frequently. To prevent routine Stop hooks from flooding your inbox, `ai-alerm` provides an intentional **Agent SMS** protocol.
+
+Agents invoke `alarm sms` when reaching critical milestones, requiring code/plan evaluations, or encountering blocking hurdles:
+
+```bash
+alarm sms --status <done|review|blocked> --msg "<concise message for the engineer>"
+```
+
+### Supported Status Codes:
+| Status | Badge | Description | Trigger Example |
+|---|---|---|---|
+| `done` | 🟢 **Task Completed** | Work is 100% finished and verified. | All tests pass, build succeeded, feature merged. |
+| `review` | 🟡 **Review Required** | Evaluation gate or plan review required. | Implementation plan pushed to GitHub awaiting approval. |
+| `blocked` | 🔴 **Action Required / Blocked** | Agent requires human assistance or credentials. | Missing third-party API key, access permission denied. |
+
+### Agent SMS Slack Card:
+```text
+💬 Agent SMS for Solaman
+──────────────────────────────────────────────────────────
+Status:     🟢 Task Completed
+Message:    "Implementation plan approved and customer checkout bug resolved with 0 errors."
+──────────────────────────────────────────────────────────
+Time:       2026-11-29 07:42:00
+Project:    ai-alerm
+Branch:     feature/readme-update
+Directory:  /Users/solaman/project/ai-alerm
+Agent:      Antigravity CLI (Main Agent)
+Model:      gemini-2.5-pro
+```
+
+> [!TIP]
+> **Global Agent Integration:** The `agent-sms` skill is available out-of-the-box in `~/.gemini/config/skills/agent-sms/`, `~/.agents/skills/agent-sms/`, and `~/.claude/skills/agent-sms/`. When configured in `AGENTS.md` or `GEMINI.md`, AI agents automatically use `alarm sms` to communicate directly with you without noise.
+
+---
+
 ## 📊 Status & Configuration Dashboard
 
 Inspect all audio volumes, notification settings, assigned tracks, and hook statuses across all installed agents:
@@ -337,6 +401,8 @@ alarm uninstall
 | `alarm notify title <text>` | Customizes notification banner title (e.g. "Task Done"). |
 | `alarm notify webhook <url\|clear>` | Sets or clears incoming webhook URL (Slack / Discord). |
 | `alarm notify test` | Sends an immediate test desktop toast and webhook alert. |
+| `alarm sms --status <done\|review\|blocked> --msg "<text>"` | Dispatches intentional Agent SMS Slack card for task completion, review gates, or blockers. |
+| `alarm context` | Inspects currently detected session context parameters (directory, branch, agent, model). |
 | `alarm --select` / `-s` | Launches the interactive TUI audio selector (stream, download, delete, configure notifications). |
 | `alarm search <query>` | Searches sounds by title, description, or tag. |
 | `alarm update` / `sync` | Downloads latest community catalog from GitHub. |
