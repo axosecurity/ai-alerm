@@ -110,10 +110,90 @@ EXAMPLES:
   process.exit(0);
 }
 
-// Desktop Notification Dispatcher
-function sendDesktopNotification(agent, customMsg) {
-  const cfg = loadConfig();
-  if (cfg.desktop_notifications === false) return;
+// System & Session Context Harvester (100% zero AI tokens)
+function harvestSessionContext(agent, customMsg) {
+  const cwd = process.cwd();
+  let projectName = path.basename(cwd);
+  let branch = 'no git';
+
+  try {
+    const gitRoot = execSync('git rev-parse --show-toplevel', { cwd, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' }).trim();
+    if (gitRoot) projectName = path.basename(gitRoot);
+  } catch(e){}
+
+  try {
+    const b = execSync('git rev-parse --abbrev-ref HEAD', { cwd, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' }).trim();
+    if (b) branch = b;
+  } catch(e){}
+
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+  let model = '';
+  let prompt = '';
+  let role = 'Main Session';
+
+  if (agent === 'test') {
+    model = 'test-agent';
+    role = 'Diagnostic Ping';
+    prompt = customMsg || 'AI-Alarm notification system test';
+  } else if (agent === 'antigravity') {
+    const appData = process.env.ANTIGRAVITY_APP_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+    const convId = process.env.ANTIGRAVITY_CONVERSATION_ID;
+    let transcriptPath = null;
+
+    if (convId) {
+      const p = path.join(appData, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+      if (fs.existsSync(p)) transcriptPath = p;
+    }
+
+    if (!transcriptPath) {
+      const brainDir = path.join(appData, 'brain');
+      if (fs.existsSync(brainDir)) {
+        try {
+          const dirs = fs.readdirSync(brainDir)
+            .map(d => path.join(brainDir, d, '.system_generated', 'logs', 'transcript.jsonl'))
+            .filter(f => fs.existsSync(f));
+          if (dirs.length > 0) {
+            dirs.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+            if (Date.now() - fs.statSync(dirs[0]).mtimeMs < 15 * 60 * 1000) {
+              transcriptPath = dirs[0];
+            }
+          }
+        } catch(e){}
+      }
+    }
+
+    if (transcriptPath && fs.existsSync(transcriptPath)) {
+      try {
+        const content = fs.readFileSync(transcriptPath, 'utf8');
+        const lines = content.split('\n').filter(Boolean);
+        if (lines.length > 0) {
+          const first = JSON.parse(lines[0]);
+          if (first.source === 'SYSTEM' && first.content && (first.content.includes('subagent') || first.content.includes('SYSTEM_MESSAGE'))) {
+            role = 'Sub-Agent';
+          }
+        }
+        for (let i = 0; i < Math.min(lines.length, 40); i++) {
+          const entry = JSON.parse(lines[i]);
+          if (!model && entry.model) model = entry.model;
+          if (!prompt && entry.source === 'USER_EXPLICIT' && entry.content) {
+            const cleaned = entry.content.replace(/<\/?USER_REQUEST>/g, '').trim();
+            prompt = cleaned.split('\n')[0].slice(0, 140);
+          }
+        }
+      } catch(e){}
+    }
+  } else if (agent === 'claude') {
+    try {
+      const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
+      if (fs.existsSync(settingsPath)) {
+        const s = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        if (s.model) model = s.model;
+      }
+    } catch(e){}
+  }
 
   const agentTitles = {
     claude: 'Claude Code',
@@ -122,62 +202,145 @@ function sendDesktopNotification(agent, customMsg) {
     opencode: 'OpenCode',
     test: 'AI-Alarm Test'
   };
-  const title = agentTitles[agent] || 'AI Agent';
-  const notifTitle = cfg.notification_title || 'AI-Alarm';
-  const msg = customMsg || `Task completed by ${title}!`;
+  const agentTitle = agentTitles[agent] || agent || 'AI Agent';
 
-  if (process.platform === 'darwin') {
-    const soundName = cfg.notification_sound ? 'Submarine' : '';
-    spawn('osascript', ['-e', `display notification "${msg.replace(/"/g, '\\"')}" with title "${notifTitle.replace(/"/g, '\\"')}" subtitle "Task Finished" sound name "${soundName}"`], {
-      detached: true,
-      stdio: 'ignore'
-    }).unref();
-  } else if (process.platform === 'win32') {
-    const psScript = `
-      try {
-        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
-        $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-        $xml = [xml]$template.GetXml()
-        $xml.GetElementsByTagName("text")[0].AppendChild($xml.CreateTextNode("${notifTitle.replace(/"/g, '`"')}")) > $null
-        $xml.GetElementsByTagName("text")[1].AppendChild($xml.CreateTextNode("${msg.replace(/"/g, '`"')}")) > $null
-        $toastXml = New-Object Windows.Data.Xml.Dom.XmlDocument
-        $toastXml.LoadXml($xml.OuterXml)
-        $toast = [Windows.UI.Notifications.ToastNotification]::new($toastXml)
-        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("${notifTitle.replace(/"/g, '`"')}").Show($toast)
-      } catch {}
-    `;
-    spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-      detached: true,
-      stdio: 'ignore'
-    }).unref();
-  } else {
-    // Linux / BSD
-    spawn('notify-send', [notifTitle, msg, '--icon=dialog-information'], {
-      detached: true,
-      stdio: 'ignore'
-    }).unref();
+  return {
+    agentTitle,
+    model: model ? ` (${model})` : '',
+    role: role === 'Sub-Agent' ? '⚙️ Sub-Agent' : (role === 'Diagnostic Ping' ? '🧪 Diagnostic Ping' : '👑 Main Session'),
+    projectName,
+    branch,
+    timestamp,
+    cwd,
+    prompt: prompt || customMsg || 'Task completed'
+  };
+}
+
+// Build Rich Slack Block Kit + Markdown Fallback Payload
+function buildSlackPayload(ctx, notifTitle = 'AI-Alarm') {
+  const fallback = `🔔 *[${ctx.agentTitle}]* Task finished in \`${ctx.projectName}\` (\`${ctx.branch}\`)\n` +
+    `🕒 ${ctx.timestamp} • ${ctx.role}${ctx.model}\n` +
+    `📂 \`${ctx.cwd}\`\n` +
+    `💬 _"${ctx.prompt.replace(/"/g, "'")}"_`;
+
+  return {
+    text: fallback,
+    blocks: [
+      {
+        type: 'header',
+        text: {
+          type: 'plain_text',
+          text: `🔔 Task Finished: ${ctx.agentTitle}`,
+          emoji: true
+        }
+      },
+      {
+        type: 'section',
+        fields: [
+          {
+            type: 'mrkdwn',
+            text: `*Agent & Model:*\n🤖 ${ctx.agentTitle}${ctx.model ? ` \`${ctx.model.replace(/[() ]/g, '')}\`` : ''}`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Session Role:*\n${ctx.role}`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Project & Branch:*\n📦 \`${ctx.projectName}\` (\`${ctx.branch}\`)`
+          },
+          {
+            type: 'mrkdwn',
+            text: `*Timestamp:*\n🕒 ${ctx.timestamp}`
+          }
+        ]
+      },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*Working Directory:*\n📂 \`${ctx.cwd}\``
+        }
+      },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*Task / Prompt:*\n💬 _"${ctx.prompt.replace(/"/g, "'")}"_`
+        }
+      }
+    ]
+  };
+}
+
+// Low-level HTTP POST to webhook
+function dispatchWebhook(webhookUrl, payloadObj) {
+  if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) return;
+  try {
+    const payload = JSON.stringify(payloadObj);
+    const parsed = new URL(webhookUrl);
+    const reqLib = parsed.protocol === 'https:' ? https : http;
+    const req = reqLib.request({
+      hostname: parsed.hostname,
+      port: parsed.port,
+      path: parsed.pathname + parsed.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload)
+      }
+    });
+    req.on('error', () => {});
+    req.write(payload);
+    req.end();
+  } catch(e){}
+}
+
+// Desktop Notification Dispatcher
+function sendDesktopNotification(agent, customMsg) {
+  const cfg = loadConfig();
+
+  const ctx = harvestSessionContext(agent, customMsg);
+  const notifTitle = cfg.notification_title || 'AI-Alarm';
+  const msg = customMsg || `Task completed by ${ctx.agentTitle}!`;
+
+  if (cfg.desktop_notifications !== false) {
+    if (process.platform === 'darwin') {
+      const soundName = cfg.notification_sound ? 'Submarine' : '';
+      spawn('osascript', ['-e', `display notification "${msg.replace(/"/g, '\\"')}" with title "${notifTitle}: ${ctx.agentTitle}" subtitle "${ctx.projectName} (${ctx.branch})" sound name "${soundName}"`], {
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    } else if (process.platform === 'win32') {
+      const psScript = `
+        try {
+          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+          $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+          $xml = [xml]$template.GetXml()
+          $xml.GetElementsByTagName("text")[0].AppendChild($xml.CreateTextNode("${notifTitle}: ${ctx.agentTitle}")) > $null
+          $xml.GetElementsByTagName("text")[1].AppendChild($xml.CreateTextNode("${ctx.projectName} - ${msg}")) > $null
+          $toastXml = New-Object Windows.Data.Xml.Dom.XmlDocument
+          $toastXml.LoadXml($xml.OuterXml)
+          $toast = [Windows.UI.Notifications.ToastNotification]::new($toastXml)
+          [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("${notifTitle}").Show($toast)
+        } catch {}
+      `;
+      spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    } else {
+      spawn('notify-send', [`${notifTitle}: ${ctx.agentTitle}`, `[${ctx.projectName}]\n${msg}`, '--icon=dialog-information'], {
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    }
   }
 
-  // Webhook notification (Slack / Discord / Custom incoming webhook)
+  // Webhook notification (Rich Block Kit with session context)
   if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
-    try {
-      const payload = JSON.stringify({ text: `🔔 [${notifTitle}] ${msg}` });
-      const parsed = new URL(cfg.webhook_url);
-      const reqLib = parsed.protocol === 'https:' ? https : http;
-      const req = reqLib.request({
-        hostname: parsed.hostname,
-        port: parsed.port,
-        path: parsed.pathname + parsed.search,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload)
-        }
-      });
-      req.on('error', () => {});
-      req.write(payload);
-      req.end();
-    } catch(e){}
+    const payloadObj = buildSlackPayload(ctx, notifTitle);
+    dispatchWebhook(cfg.webhook_url, payloadObj);
   }
 }
 
@@ -752,6 +915,19 @@ if (['unmute', '--unmute'].includes(cmd)) {
   cfg.muted = false;
   saveConfig(cfg);
   console.log(`🔊 AI-Alarm unmuted (volume: ${cfg.volume}%).`);
+  process.exit(0);
+}
+
+// 4b. Webhook Dispatch Relay (Used by shell alarm hook)
+if (['notify-webhook', '--notify-webhook'].includes(cmd)) {
+  const agent = args[1] || 'antigravity';
+  const customMsg = args.slice(2).join(' ');
+  const cfg = loadConfig();
+  if (cfg.webhook_url && /^https?:\/\//i.test(cfg.webhook_url)) {
+    const ctx = harvestSessionContext(agent, customMsg);
+    const payload = buildSlackPayload(ctx, cfg.notification_title);
+    dispatchWebhook(cfg.webhook_url, payload);
+  }
   process.exit(0);
 }
 

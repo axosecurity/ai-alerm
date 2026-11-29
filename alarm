@@ -76,9 +76,22 @@ send_desktop_notification() {
   fi
 
   if [ -n "$WEBHOOK_URL" ]; then
-    (curl -s -X POST -H 'Content-type: application/json' \
-      --data "{\"text\":\"🔔 [${NOTIF_TITLE}] ${msg}\"}" \
-      "$WEBHOOK_URL" >/dev/null 2>&1 &)
+    local JS_RUNNER=""
+    if [ -f "$DIR/bin/alarm.js" ]; then
+      JS_RUNNER="$DIR/bin/alarm.js"
+    elif [ -f "$DIR/alarm.js" ]; then
+      JS_RUNNER="$DIR/alarm.js"
+    elif [ -f "$INSTALL_DIR/alarm.js" ]; then
+      JS_RUNNER="$INSTALL_DIR/alarm.js"
+    fi
+
+    if [ -n "$JS_RUNNER" ]; then
+      (node "$JS_RUNNER" notify-webhook "$agent_name" "${custom_msg:-}" >/dev/null 2>&1 &)
+    else
+      (curl -s -X POST -H 'Content-type: application/json' \
+        --data "{\"text\":\"🔔 [${NOTIF_TITLE}] ${msg}\"}" \
+        "$WEBHOOK_URL" >/dev/null 2>&1 &)
+    fi
   fi
 }
 
